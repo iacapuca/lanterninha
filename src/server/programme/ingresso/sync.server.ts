@@ -6,7 +6,7 @@
 //   3. today's and tomorrow's sessions for the THEATER_BATCH stalest matched theaters
 //   4. drop sessions that already started more than 3 hours ago
 import { env } from 'cloudflare:workers'
-import { and, asc, eq, gte, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm'
 import type { Format, State } from '~/lib/domain'
 import { db } from '../../db/client.server'
 import { cinema, film, providerCity, providerTheater, room, showtime } from '../../db/schema.server'
@@ -22,6 +22,7 @@ import {
   roomNumber,
   soundHint,
 } from '../shared.server'
+import { showtimeChanges } from '../showtimes.server'
 
 const DAY = 24 * 60 * 60 * 1000
 const CITY_BATCH = 3
@@ -260,7 +261,7 @@ async function refreshSessions(theater: typeof providerTheater.$inferSelect) {
     }
   }
 
-  // Replace this theater's programme for the synced window atomically.
+  // Bring this theater's programme for the synced window up to date atomically.
   const from = new Date(`${spDay(0)}T00:00:00-03:00`)
   const statements = [
     ...chunk([...films.values()], 8).map((batch) =>
@@ -283,8 +284,7 @@ async function refreshSessions(theater: typeof providerTheater.$inferSelect) {
           },
         }),
     ),
-    db.delete(showtime).where(and(eq(showtime.theaterId, theater.id), gte(showtime.startsAt, from))),
-    ...chunk(rows, 7).map((batch) => db.insert(showtime).values(batch).onConflictDoNothing()),
+    ...(await showtimeChanges(theater.id, { from }, rows)),
     db.update(providerTheater).set({ sessionsSyncedAt: new Date() }).where(eq(providerTheater.id, theater.id)),
   ]
   await db.batch(statements as [(typeof statements)[number], ...(typeof statements)[number][]])

@@ -4,13 +4,13 @@
 //   1. weekly: refresh the city list (1 page fetch)
 //   2. daily: every city's venues, matched to ANCINE cinemas by city + shared
 //      name tokens (Velox publishes neither CNPJ nor coordinates)
-//   3. every run: three venue-day pages per matched venue — one fetch covers
+//   3. every two hours: three venue-day pages per matched venue — one fetch covers
 //      every movie, room and session of the day
 //   4. drop sessions that already started more than 3 hours ago
 // Page fetches go out VELOX_CONCURRENCY at a time, so a full pass takes about
 // a minute instead of hitting the portal with a burst.
 import { env } from 'cloudflare:workers'
-import { and, asc, eq, gte, isNotNull, isNull, lt, lte, or, sql } from 'drizzle-orm'
+import { and, asc, eq, isNotNull, isNull, lt, or, sql } from 'drizzle-orm'
 import type { State } from '~/lib/domain'
 import { timeZoneOf } from '~/lib/domain'
 import { db } from '../../db/client.server'
@@ -28,19 +28,20 @@ import {
   soundHint,
   zonedTime,
 } from '../shared.server'
+import { showtimeChanges } from '../showtimes.server'
 
 const DAY = 24 * 60 * 60 * 1000
 // Venue refresh costs ~3 subrequests per city (fetch, candidates, one batch)
-// and sessions ~5 per venue (three day pages, rooms select, one batch), so
-// these caps stay far below a Paid run's budget while covering every Velox
-// city and venue in one run. They only bind if Velox grows a lot — the point
+// and sessions ~6 per venue (three day pages, rooms and showtimes selects, one
+// batch), so these caps stay far below a Paid run's budget while covering every
+// Velox city in one run and every venue within two. They only bind if Velox grows a lot — the point
 // at which a Queue (one message per venue) would be the better shape.
 const CITY_BATCH = 250
 const theaterBatch = () => Number(env.VELOX_THEATER_BATCH) || 150
 /** Velox page fetches in flight at once. */
 const concurrency = () => Number(env.VELOX_CONCURRENCY) || 2
-/** A venue is due again after this long; just under the cron interval, so every run refreshes it. */
-const SESSIONS_TTL = 25 * 60 * 1000
+/** A venue is due again after this long; just under four cron intervals, so it's refreshed every 2 hours. */
+const SESSIONS_TTL = 115 * 60 * 1000
 /** Days of sessions pulled per venue: today, tomorrow and the day after. */
 const SESSION_DAYS = 3
 
@@ -237,7 +238,7 @@ async function refreshSessions(theater: typeof providerTheater.$inferSelect, sta
     }
   }
 
-  // Replace this venue's programme for the synced window atomically; sessions
+  // Bring this venue's programme for the synced window up to date atomically; sessions
   // outside it (a special midnight première, say) survive untouched.
   const from = zonedTime(tz, localDay(tz, 0), '00:00')
   const to = zonedTime(tz, localDay(tz, SESSION_DAYS - 1), '23:59')
@@ -260,10 +261,7 @@ async function refreshSessions(theater: typeof providerTheater.$inferSelect, sta
           },
         }),
     ),
-    db
-      .delete(showtime)
-      .where(and(eq(showtime.theaterId, theater.id), gte(showtime.startsAt, from), lte(showtime.startsAt, to))),
-    ...chunk(rows, 7).map((batch) => db.insert(showtime).values(batch).onConflictDoNothing()),
+    ...(await showtimeChanges(theater.id, { from, to }, rows)),
     // Room-detail hints from filters, deduplicated per room.
     ...[...new Map(roomHints.map((h) => [h.id, h])).values()].map((h) =>
       db.update(room).set(h).where(eq(room.id, h.id)),

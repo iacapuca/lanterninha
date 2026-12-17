@@ -95,7 +95,8 @@ write the same provider-neutral tables (`provider_city`, `provider_theater`,
    word in the name. A match brings exact coordinates and room-name hints
    ("Sala 1 - LASER", "Sala 7 - IMAX").
 3. **Sessions:** today's and tomorrow's sessions are refreshed for 12 matched
-   cinemas per run (`INGRESSO_THEATER_BATCH`). Sessions link to our rooms by
+   cinemas per run (`INGRESSO_THEATER_BATCH`). Only new, changed and vanished
+   sessions are written (`programme/showtimes.server.ts`). Sessions link to our rooms by
    room number. Session types fill in formats: a room that runs IMAX sessions
    is IMAX.
 4. **Cleanup:** sessions that started more than 3 hours ago are deleted.
@@ -148,9 +149,10 @@ extracts them:
    places like Fundação Joaquim Nabuco).
 3. **Sessions:** one venue-day page per day covers every movie, room and
    session, including filters (LEG/DUB/3D…), sold-out flags and checkout URLs —
-   three pages (days) per venue. Every matched venue is refreshed on each
-   `*/30` run, `VELOX_CONCURRENCY` (2) page fetches at a time; `VELOX_THEATER_BATCH`
-   caps venues per run. Past a few hundred venues, move to a Queue with one
+   three pages (days) per venue. A matched venue is refreshed every 2 hours, on
+   the `*/30` run where it falls due, `VELOX_CONCURRENCY` (2) page fetches at a
+   time; `VELOX_THEATER_BATCH` caps venues per run. Only new, changed and
+   vanished sessions are written. Past a few hundred venues, move to a Queue with one
    message per venue.
 4. **Cleanup:** shared with Ingresso's.
 
